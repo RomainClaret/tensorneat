@@ -74,8 +74,9 @@ class NEAT(BaseAlgorithm):
         return state.update(randkey=randkey)
 
     def ask(self, state):
-        if self.verbose:
-            print("ASK from neat state.pop_nodes, state.pop_conns:",state.pop_nodes, state.pop_conns)
+        # Removed debug print that was causing performance issues
+        # if self.verbose:
+        #     print("ASK from neat state.pop_nodes, state.pop_conns:",state.pop_nodes, state.pop_conns)
         return state.pop_nodes, state.pop_conns
 
     def tell(self, state, fitness):
