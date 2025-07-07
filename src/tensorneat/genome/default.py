@@ -72,7 +72,7 @@ class DefaultGenome(BaseGenome):
 
         cal_seqs, nodes, conns, u_conns = transformed
 
-        ini_vals = jnp.full((self.max_nodes,), jnp.nan)
+        ini_vals = jnp.full((self.max_nodes,), jnp.nan, dtype=jnp.float32)
         ini_vals = ini_vals.at[self.input_idx].set(inputs)
         nodes_attrs = vmap(extract_gene_attrs, in_axes=(None, 0))(self.node_gene, nodes)
         conns_attrs = vmap(extract_gene_attrs, in_axes=(None, 0))(self.conn_gene, conns)
