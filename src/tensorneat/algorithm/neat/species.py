@@ -43,7 +43,7 @@ class SpeciesController(StatefulBaseClass):
 
     def setup(self, state, first_nodes, first_conns):
         # the unique index (primary key) for each species
-        species_keys = jnp.full((self.species_size,), jnp.nan, dtype=jnp.float32)
+        species_keys = jnp.full((self.species_size,), jnp.nan)
 
         # the best fitness of each species
         best_fitness = jnp.full((self.species_size,), jnp.nan, dtype=jnp.float32)
@@ -52,10 +52,10 @@ class SpeciesController(StatefulBaseClass):
         last_improved = jnp.full((self.species_size,), jnp.nan, dtype=jnp.float32)
 
         # the number of members of each species
-        member_count = jnp.full((self.species_size,), jnp.nan, dtype=jnp.float32)
+        member_count = jnp.full((self.species_size,), jnp.nan)
 
         # the species index of each individual
-        idx2species = jnp.zeros(self.pop_size, dtype=jnp.float32)
+        idx2species = jnp.zeros(self.pop_size)
 
         # nodes for each center genome of each species
         center_nodes = jnp.full(
@@ -202,10 +202,10 @@ class SpeciesController(StatefulBaseClass):
             return jax.lax.cond(
                 spe_st[idx],
                 lambda: (
-                    jnp.array(jnp.nan, dtype=jnp.float32),  # species_key
+                    jnp.nan,  # species_key
                     jnp.array(jnp.nan, dtype=jnp.float32),  # best_fitness
                     jnp.array(jnp.nan, dtype=jnp.float32),  # last_improved
-                    jnp.array(jnp.nan, dtype=jnp.float32),  # member_count
+                    jnp.nan,  # member_count
                     jnp.full_like(species_state.center_nodes[idx], jnp.nan, dtype=jnp.float32),
                     jnp.full_like(species_state.center_conns[idx], jnp.nan, dtype=jnp.float32),
                     jnp.array(-jnp.inf, dtype=jnp.float32),  # species_fitness
@@ -406,7 +406,7 @@ class SpeciesController(StatefulBaseClass):
 
         # idx to specie key
         idx2species = jnp.full(
-            (self.pop_size,), jnp.nan, dtype=jnp.float32
+            (self.pop_size,), jnp.nan
         )  # NaN means not assigned to any species
 
         # the distance between genomes to its center genomes
@@ -573,7 +573,7 @@ class SpeciesController(StatefulBaseClass):
         def count_members(idx):
             return jax.lax.cond(
                 jnp.isnan(species_keys[idx]),  # if the species is not existing
-                lambda: jnp.array(jnp.nan, dtype=jnp.float32),  # nan with explicit float32 dtype
+                lambda: jnp.nan,  # nan
                 lambda: jnp.sum(
                     idx2species == species_keys[idx], dtype=jnp.float32
                 ),  # count members
