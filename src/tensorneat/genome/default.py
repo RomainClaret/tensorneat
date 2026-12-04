@@ -107,8 +107,54 @@ class DefaultGenome(BaseGenome):
         return seqs, nodes, conns, u_conns
 
     def forward(self, state, transformed, inputs):
+        """The network's outputs for ``inputs``.
+
+        Evaluated, the loop over the topological order stops at its end, as it did before gradient
+        support: under vmap, at the longest order among the genomes batched together rather than
+        after max_nodes steps, which made vmapped queries of small genomes several times slower.
+        Differentiated in reverse mode, the same steps run over a fixed max_nodes (reverse-mode
+        autodiff cannot go through a while_loop): a custom VJP, so ``jax.grad`` through ``forward``
+        and ``grad`` work as before, under vmap too, and both loops give the same values.
+        Forward-mode differentiation (``jax.jvp``) of ``forward`` is not supported.
+        """
+
+        def fixed(state, transformed, inputs):
+            return self._forward(state, transformed, inputs, differentiable=True)
+
+        @jax.custom_vjp
+        def stop_early(state, transformed, inputs):
+            return self._forward(state, transformed, inputs, differentiable=False)
+
+        def stop_early_fwd(state, transformed, inputs):
+            out = self._forward(state, transformed, inputs, differentiable=False)
+            return out, (state, transformed, inputs)
+
+        def fixed_length_bwd(primals, cotangent):
+            # the pullback of the fixed loop at the same point: zero cotangents (float0) for the
+            # integer inputs, the topological order and the connection indices
+            return jax.vjp(fixed, *primals)[1](cotangent)
+
+        stop_early.defvjp(stop_early_fwd, fixed_length_bwd)
+        return stop_early(state, transformed, inputs)
+
+    def _over_order(self, body_func, ini_vals, cal_seqs, differentiable):
+        """``values = body_func(idx, values)`` for each position of the topological order."""
+        if differentiable:
+            return jax.lax.fori_loop(0, self.max_nodes, body_func, ini_vals)
+
+        def unfinished(carry):
+            idx, _ = carry
+            return (idx < self.max_nodes) & (cal_seqs[idx] != I_INF)
+
+        def step(carry):
+            idx, values = carry
+            return idx + 1, body_func(idx, values)
+
+        return jax.lax.while_loop(unfinished, step, (0, ini_vals))[1]
+
+    def _forward(self, state, transformed, inputs, differentiable):
         if self.max_in_degree is not None:
-            return self._forward_padded(state, transformed, inputs)
+            return self._forward_padded(state, transformed, inputs, differentiable)
 
         if self.input_transform is not None:
             inputs = self.input_transform(inputs)
@@ -165,14 +211,14 @@ class DefaultGenome(BaseGenome):
 
             return jax.lax.cond(i != I_INF, valid_node, invalid_node)
 
-        vals = jax.lax.fori_loop(0, self.max_nodes, body_func, ini_vals)
+        vals = self._over_order(body_func, ini_vals, cal_seqs, differentiable)
 
         if self.output_transform is None:
             return vals[self.output_idx]
         else:
             return self.output_transform(vals[self.output_idx])
 
-    def _forward_padded(self, state, transformed, inputs):
+    def _forward_padded(self, state, transformed, inputs, differentiable=False):
         if self.input_transform is not None:
             inputs = self.input_transform(inputs)
 
@@ -238,9 +284,7 @@ class DefaultGenome(BaseGenome):
                     i != I_INF, valid_node, lambda: values
                 )
 
-            values = jax.lax.fori_loop(
-                0, self.max_nodes, body_func, ini_vals
-            )
+            values = self._over_order(body_func, ini_vals, cal_seqs, differentiable)
             output = values[self.output_idx]
             if self.output_transform is not None:
                 output = self.output_transform(output)
