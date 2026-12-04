@@ -20,6 +20,7 @@ import re
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from tensorneat.algorithm.neat import species as species_module
 from tensorneat.common import ACT, State
@@ -69,8 +70,9 @@ def test_transform_has_four_parts_and_forward_jits_as_emr_does(emr_neat):
     assert out.shape == (1,) and bool(jnp.isfinite(out).all())
 
 
-def test_tell_keeps_the_champion_unmutated_in_slot_zero(emr_neat):
-    neat = emr_neat(60)
+@pytest.mark.parametrize("member_parents_only", [False, True])
+def test_tell_keeps_the_champion_unmutated_in_slot_zero(emr_neat, member_parents_only):
+    neat = emr_neat(60, member_parents_only=member_parents_only)
     state = _setup(neat, seed=1)
     tell = jax.jit(neat.tell)
     rng = np.random.default_rng(0)

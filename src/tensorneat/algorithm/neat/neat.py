@@ -27,6 +27,7 @@ class NEAT(BaseAlgorithm):
         species_number_calculate_by: str = "rank",
         pop_batch_size: int = None,
         verbose: bool = False,  # True prints the population in ask and the state in tell
+        member_parents_only: bool = False,  # see SpeciesController
     ):
         """
         Args:
@@ -69,6 +70,7 @@ class NEAT(BaseAlgorithm):
             compatibility_threshold,
             species_fitness_func,
             species_number_calculate_by,
+            member_parents_only,
         )
 
     def setup(self, state=State()):

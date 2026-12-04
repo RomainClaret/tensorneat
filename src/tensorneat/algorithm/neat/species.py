@@ -27,7 +27,14 @@ class SpeciesController(StatefulBaseClass):
         compatibility_threshold,
         species_fitness_func,
         species_number_calculate_by,
+        member_parents_only=False,
     ):
+        # member_parents_only: a species' parents and elites come from its own members, and at
+        # least min(2, members) survive (neat-python's rule). Off, a species with fewer members
+        # than 1 / survival_threshold draws its parents with 0/0 probabilities (in practice its
+        # best member, crossed with itself) and one with fewer than genome_elitism members copies
+        # other species' genomes as elites; off is the default, so existing runs reproduce.
+        self.member_parents_only = member_parents_only
         self.pop_size = pop_size
         self.species_size = species_size
         self.species_arange = np.arange(self.species_size)
@@ -353,6 +360,10 @@ class SpeciesController(StatefulBaseClass):
             survive_size = jnp.floor(self.survival_threshold * members_num).astype(
                 jnp.int32
             )
+            if self.member_parents_only:
+                # keep at least two parents (as neat-python does), but never more than
+                # the species has: sorted_member_indices continues with non-members
+                survive_size = jnp.maximum(survive_size, jnp.minimum(2, members_num))
 
             select_pro = (p_idx < survive_size) / survive_size
             fa, ma = jax.random.choice(
@@ -363,11 +374,17 @@ class SpeciesController(StatefulBaseClass):
                 p=select_pro,
             )
 
-            # elite
-            fa = jnp.where(p_idx < self.genome_elitism, sorted_member_indices, fa)
-            ma = jnp.where(p_idx < self.genome_elitism, sorted_member_indices, ma)
-            elite = jnp.where(p_idx < self.genome_elitism, True, False)
-            return fa, ma, elite
+            if self.member_parents_only:
+                # elite, limited to the members of the species
+                is_elite = p_idx < jnp.minimum(self.genome_elitism, members_num)
+            else:
+                # elite: the first genome_elitism slots, which hold other species' genomes
+                # once the species has fewer members than that (the behavior before
+                # member_parents_only)
+                is_elite = p_idx < self.genome_elitism
+            fa = jnp.where(is_elite, sorted_member_indices, fa)
+            ma = jnp.where(is_elite, sorted_member_indices, ma)
+            return fa, ma, is_elite
 
         # choose parents to crossover in each species
         # fas, mas, elites: (self.species_size, self.pop_size)
