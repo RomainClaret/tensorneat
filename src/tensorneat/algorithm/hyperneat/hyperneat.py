@@ -111,11 +111,16 @@ class HyperNEATNode(BaseNode):
         self.aggregation = aggregation
         self.activation = activation
 
-    def forward(self, state, attrs, inputs, is_output_node=False):
+    def forward(self, state, attrs, inputs, is_output_node=False, valid_mask=None):
+        # the genomes pass which inputs are valid (connection exists, source not NaN); called
+        # without, a NaN input is an invalid one
+        if valid_mask is None:
+            valid_mask = ~jnp.isnan(inputs)
+        z = self.aggregation(inputs, valid_mask)
         return jax.lax.cond(
             is_output_node,
-            lambda: self.aggregation(inputs),  # output node does not need activation
-            lambda: self.activation(self.aggregation(inputs)),
+            lambda: z,  # output node does not need activation
+            lambda: self.activation(z),
         )
 
 
@@ -123,5 +128,9 @@ class HyperNEATConn(BaseConn):
     custom_attrs = ["weight"]
 
     def forward(self, state, attrs, inputs):
+        # NaN-safe as DefaultConn: the node's valid_mask excludes missing connections and NaN
+        # sources, and a NaN in the product would poison gradients
         weight = attrs[0]
-        return inputs * weight
+        safe_w = jnp.where(jnp.isnan(weight), 0.0, weight)
+        safe_i = jnp.where(jnp.isnan(inputs), 0.0, inputs)
+        return safe_i * safe_w
