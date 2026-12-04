@@ -39,10 +39,9 @@ class FuncFit(BaseProblem):
                 loss = jnp.mean(jnp.abs((predict - self.targets) / self.targets))
 
             case "pureples":
-                # Pureples logic: compute sum square error for XOR problem
-                sum_square_error = jnp.sum((predict - self.targets) ** 2) / float(len(self.targets))
-                # Fitness in Pureples is calculated as: 1 - sum_square_error
-                loss = 1.0 - sum_square_error
+                # PUREPLES' fitness is 1 - the squared error summed over outputs and averaged over
+                # cases; evaluate returns -loss, so the loss is that error minus 1
+                loss = jnp.sum((predict - self.targets) ** 2) / float(len(self.targets)) - 1.0
 
             case _:
                 raise NotImplementedError(f"Error method {self.error_method} not implemented")

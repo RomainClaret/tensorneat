@@ -25,7 +25,7 @@ class NEAT(BaseAlgorithm):
         compatibility_threshold: float = 2.0,
         species_fitness_func: Callable = jnp.max,
         species_number_calculate_by: str = "rank",
-        verbose: bool = True,
+        verbose: bool = False,  # True prints the population in ask and the state in tell
     ):
 
         assert species_number_calculate_by in [

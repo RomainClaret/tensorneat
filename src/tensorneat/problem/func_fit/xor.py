@@ -6,7 +6,7 @@ import itertools
 #/tensorneat/src/tensorneat/problem/func_fit/xor.py
 
 class XOR(FuncFit):
-    def __init__(self, num_inputs, bias_value=None, bias_func=None, error_method="mse"):
+    def __init__(self, num_inputs=2, bias_value=None, bias_func=None, error_method="mse"):
         super().__init__(error_method=error_method)
         self.num_inputs = num_inputs
         self.bias_value = bias_value  # Optional fixed bias value
