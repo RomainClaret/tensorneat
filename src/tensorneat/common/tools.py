@@ -103,9 +103,12 @@ def argmin_with_mask(arr, mask):
 
 def hash_array(arr: Array):
     """
-    Hash an array of uint32 to a single uint
+    Hash an array of 32-bit or 64-bit values to a single uint32, word by word.
+
+    A 64-bit value (a float64 genome under jax_enable_x64) bitcasts to two uint32 words, so the
+    words are flattened first; 32-bit arrays are hashed exactly as before.
     """
-    arr = jax.lax.bitcast_convert_type(arr, jnp.uint32)
+    arr = jax.lax.bitcast_convert_type(arr, jnp.uint32).reshape(-1)
 
     def update(i, hash_val):
         return hash_val ^ (
