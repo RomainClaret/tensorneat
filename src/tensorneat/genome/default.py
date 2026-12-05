@@ -196,13 +196,10 @@ class DefaultGenome(BaseGenome):
                         valid_mask=valid_mask,
                     )
 
+                    # a select, not a cond: vmapped, a cond selects between whole value arrays,
+                    # and XLA then rounds the node's value differently with the batch shape
                     has_valid = jnp.any(valid_mask)
-                    new_values = jax.lax.cond(
-                        has_valid,
-                        lambda: values.at[i].set(z),
-                        lambda: values,
-                    )
-                    return new_values
+                    return values.at[i].set(jnp.where(has_valid, z, values[i]))
 
                 return jax.lax.cond(jnp.isin(i, self.input_idx), input_node, otherwise)
 
@@ -270,10 +267,9 @@ class DefaultGenome(BaseGenome):
                             ),
                             valid_mask=valid_mask,
                         )
-                        return jax.lax.cond(
-                            jnp.any(valid_mask),
-                            lambda: values.at[i].set(value),
-                            lambda: values,
+                        # a select, not a cond, as in _forward
+                        return values.at[i].set(
+                            jnp.where(jnp.any(valid_mask), value, values[i])
                         )
 
                     return jax.lax.cond(
