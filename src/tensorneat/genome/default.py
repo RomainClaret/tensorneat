@@ -12,6 +12,7 @@ from .utils import (
     build_padded_inbound_adj,
     extract_gene_attrs,
     map_conn_endpoints,
+    non_input_order,
     unflatten_conns,
 )
 
@@ -22,6 +23,7 @@ from tensorneat.common import (
     find_useful_nodes,
     I_INF,
     attach_with_inf,
+    apply_activation,
     ACT,
     AGG,
 )
@@ -109,13 +111,14 @@ class DefaultGenome(BaseGenome):
     def forward(self, state, transformed, inputs):
         """The network's outputs for ``inputs``.
 
-        Evaluated, the loop over the topological order stops at its end, as it did before gradient
-        support: under vmap, at the longest order among the genomes batched together rather than
-        after max_nodes steps, which made vmapped queries of small genomes several times slower.
-        Differentiated in reverse mode, the same steps run over a fixed max_nodes (reverse-mode
-        autodiff cannot go through a while_loop): a custom VJP, so ``jax.grad`` through ``forward``
-        and ``grad`` work as before, under vmap too, and both loops give the same values.
-        Forward-mode differentiation (``jax.jvp``) of ``forward`` is not supported.
+        The loop walks the topological order without its input nodes, whose values are set before
+        it. Evaluated, it stops at the order's end, as it did before gradient support: under vmap,
+        at the longest order among the genomes batched together rather than after max_nodes steps,
+        which made vmapped queries of small genomes several times slower. Differentiated in reverse
+        mode, the same steps run a fixed number of times (reverse-mode autodiff cannot go through a
+        while_loop): a custom VJP, so ``jax.grad`` through ``forward`` and ``grad`` work as before,
+        under vmap too, and both loops give the same values. Forward-mode differentiation
+        (``jax.jvp``) of ``forward`` is not supported.
         """
 
         def fixed(state, transformed, inputs):
@@ -137,20 +140,59 @@ class DefaultGenome(BaseGenome):
         stop_early.defvjp(stop_early_fwd, fixed_length_bwd)
         return stop_early(state, transformed, inputs)
 
-    def _over_order(self, body_func, ini_vals, cal_seqs, differentiable):
-        """``values = body_func(idx, values)`` for each position of the topological order."""
+    def _over_order(self, update, ini_vals, order, differentiable):
+        """``values = update(i, values)`` for each node ``i`` of ``order``, a topological order without
+        its input nodes, then I_INF.
+
+        Evaluated, a while loop stops at the first I_INF, so ``update`` never sees one; vmapped, the
+        loop keeps the lanes that stopped as they were. Differentiated, a fixed loop runs as many
+        steps as there can be non-input nodes, and an I_INF step changes nothing.
+        """
         if differentiable:
-            return jax.lax.fori_loop(0, self.max_nodes, body_func, ini_vals)
+            def guarded(idx, values):
+                i = order[idx]
+                return jax.lax.cond(i != I_INF, lambda: update(i, values), lambda: values)
+
+            steps = self.max_nodes - len(self.input_idx)
+            return jax.lax.fori_loop(0, steps, guarded, ini_vals)
 
         def unfinished(carry):
             idx, _ = carry
-            return (idx < self.max_nodes) & (cal_seqs[idx] != I_INF)
+            return (idx < self.max_nodes) & (order[idx] != I_INF)
 
         def step(carry):
             idx, values = carry
-            return idx + 1, body_func(idx, values)
+            return idx + 1, update(order[idx], values)
 
         return jax.lax.while_loop(unfinished, step, (0, ini_vals))[1]
+
+    def _sums_with_default_genes(self):
+        """Whether the genes are DefaultNode and DefaultConn and every aggregation option is sum."""
+        return (
+            type(self.node_gene) is DefaultNode
+            and type(self.conn_gene) is DefaultConn
+            and all(f is AGG.sum for f in self.node_gene.aggregation_options)
+        )
+
+    def _summing_node(self, attrs, weights, values, valid_mask, is_output_node):
+        """DefaultNode.forward of DefaultConn.forward's outputs, when the aggregation is sum.
+
+        DefaultConn takes a NaN input or weight as 0, and the masked sum leaves out every input that
+        is not valid (no connection, or a NaN source), so the sum of the valid inputs times their
+        weights, NaN weights as 0, is the same value. It takes one select per input where
+        DefaultConn and the masked sum take two, and no check for a node without a valid input (its
+        value is kept by the caller then). Its products are NaN where a source is NaN, so its
+        gradient is not NaN-safe: evaluation only.
+        """
+        bias, res, _, act = attrs
+        safe_weights = jnp.where(jnp.isnan(weights), 0.0, weights)
+        total = jnp.sum(values * safe_weights, axis=0, where=valid_mask, initial=0)
+        z = bias + res * total
+        return jax.lax.cond(
+            is_output_node,
+            lambda: z,
+            lambda: apply_activation(act, z, self.node_gene.activation_options),
+        )
 
     def _forward(self, state, transformed, inputs, differentiable):
         if self.max_in_degree is not None:
@@ -160,55 +202,43 @@ class DefaultGenome(BaseGenome):
             inputs = self.input_transform(inputs)
 
         cal_seqs, nodes, conns, u_conns = transformed
+        order = non_input_order(cal_seqs, self.input_idx)
 
         ini_vals = jnp.full((self.max_nodes,), jnp.nan)
         ini_vals = ini_vals.at[self.input_idx].set(inputs)
         nodes_attrs = vmap(extract_gene_attrs, in_axes=(None, 0))(self.node_gene, nodes)
         conns_attrs = vmap(extract_gene_attrs, in_axes=(None, 0))(self.conn_gene, conns)
+        # evaluated with default genes that sum their inputs, the shorter step (same values)
+        summing = not differentiable and self._sums_with_default_genes()
 
-        def body_func(idx, values):
-            i = cal_seqs[idx]
+        def update(i, values):
+            conn_indices = u_conns[:, i]
+            valid_mask = (conn_indices != I_INF) & ~jnp.isnan(values)
+            hit_attrs = attach_with_inf(conns_attrs, conn_indices)
+            is_output_node = jnp.isin(nodes[i, 0], self.output_idx)
 
-            def valid_node():
-                def input_node():
-                    return values
+            if summing:
+                z = self._summing_node(
+                    nodes_attrs[i], hit_attrs[:, 0], values, valid_mask, is_output_node
+                )
+            else:
+                ins = vmap(self.conn_gene.forward, in_axes=(None, 0, 0))(
+                    state, hit_attrs, values
+                )
+                z = self.node_gene.forward(
+                    state,
+                    nodes_attrs[i],
+                    ins,
+                    is_output_node=is_output_node,
+                    valid_mask=valid_mask,
+                )
 
-                def otherwise():
-                    conn_indices = u_conns[:, i]
-                    conn_exists = conn_indices != I_INF
-                    src_valid = ~jnp.isnan(values)
-                    valid_mask = conn_exists & src_valid
+            # a select, not a cond: vmapped, a cond selects between whole value arrays,
+            # and XLA then rounds the node's value differently with the batch shape
+            has_valid = jnp.any(valid_mask)
+            return values.at[i].set(jnp.where(has_valid, z, values[i]))
 
-                    hit_attrs = attach_with_inf(
-                        conns_attrs, conn_indices
-                    )
-                    ins = vmap(self.conn_gene.forward, in_axes=(None, 0, 0))(
-                        state, hit_attrs, values
-                    )
-
-                    z = self.node_gene.forward(
-                        state,
-                        nodes_attrs[i],
-                        ins,
-                        is_output_node=jnp.isin(
-                            nodes[i, 0], self.output_idx
-                        ),
-                        valid_mask=valid_mask,
-                    )
-
-                    # a select, not a cond: vmapped, a cond selects between whole value arrays,
-                    # and XLA then rounds the node's value differently with the batch shape
-                    has_valid = jnp.any(valid_mask)
-                    return values.at[i].set(jnp.where(has_valid, z, values[i]))
-
-                return jax.lax.cond(jnp.isin(i, self.input_idx), input_node, otherwise)
-
-            def invalid_node():
-                return values
-
-            return jax.lax.cond(i != I_INF, valid_node, invalid_node)
-
-        vals = self._over_order(body_func, ini_vals, cal_seqs, differentiable)
+        vals = self._over_order(update, ini_vals, order, differentiable)
 
         if self.output_transform is None:
             return vals[self.output_idx]
@@ -220,6 +250,7 @@ class DefaultGenome(BaseGenome):
             inputs = self.input_transform(inputs)
 
         cal_seqs, nodes, conns, adj_conns, src_rows, overflow = transformed
+        order = non_input_order(cal_seqs, self.input_idx)
 
         def overflow_output():
             return jnp.full((self.num_outputs,), jnp.nan)
@@ -234,53 +265,32 @@ class DefaultGenome(BaseGenome):
                 self.conn_gene, conns
             )
 
-            def body_func(idx, values):
-                i = cal_seqs[idx]
+            def update(i, values):
+                conn_rows = adj_conns[i]
+                filled = conn_rows != I_INF
+                safe_conn_rows = jnp.where(filled, conn_rows, 0)
+                source_rows = src_rows[safe_conn_rows]
+                safe_source_rows = jnp.where(filled, source_rows, 0)
 
-                def valid_node():
-                    def input_node():
-                        return values
-
-                    def otherwise():
-                        conn_rows = adj_conns[i]
-                        filled = conn_rows != I_INF
-                        safe_conn_rows = jnp.where(filled, conn_rows, 0)
-                        source_rows = src_rows[safe_conn_rows]
-                        safe_source_rows = jnp.where(filled, source_rows, 0)
-
-                        source_values = values[safe_source_rows]
-                        valid_mask = filled & ~jnp.isnan(source_values)
-                        safe_source_values = jnp.where(
-                            valid_mask, source_values, 0.0
-                        )
-                        conn_attrs = conns_attrs[safe_conn_rows]
-                        node_inputs = vmap(
-                            self.conn_gene.forward, in_axes=(None, 0, 0)
-                        )(state, conn_attrs, safe_source_values)
-
-                        value = self.node_gene.forward(
-                            state,
-                            nodes_attrs[i],
-                            node_inputs,
-                            is_output_node=jnp.isin(
-                                nodes[i, 0], self.output_idx
-                            ),
-                            valid_mask=valid_mask,
-                        )
-                        # a select, not a cond, as in _forward
-                        return values.at[i].set(
-                            jnp.where(jnp.any(valid_mask), value, values[i])
-                        )
-
-                    return jax.lax.cond(
-                        jnp.isin(i, self.input_idx), input_node, otherwise
-                    )
-
-                return jax.lax.cond(
-                    i != I_INF, valid_node, lambda: values
+                source_values = values[safe_source_rows]
+                valid_mask = filled & ~jnp.isnan(source_values)
+                safe_source_values = jnp.where(valid_mask, source_values, 0.0)
+                conn_attrs = conns_attrs[safe_conn_rows]
+                node_inputs = vmap(self.conn_gene.forward, in_axes=(None, 0, 0))(
+                    state, conn_attrs, safe_source_values
                 )
 
-            values = self._over_order(body_func, ini_vals, cal_seqs, differentiable)
+                value = self.node_gene.forward(
+                    state,
+                    nodes_attrs[i],
+                    node_inputs,
+                    is_output_node=jnp.isin(nodes[i, 0], self.output_idx),
+                    valid_mask=valid_mask,
+                )
+                # a select, not a cond, as in _forward
+                return values.at[i].set(jnp.where(jnp.any(valid_mask), value, values[i]))
+
+            values = self._over_order(update, ini_vals, order, differentiable)
             output = values[self.output_idx]
             if self.output_transform is not None:
                 output = self.output_transform(output)

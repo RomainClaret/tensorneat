@@ -136,6 +136,19 @@ def unflatten_conns(nodes, conns):
     return unflatten
 
 
+def non_input_order(seqs, input_idx):
+    """The topological order ``seqs`` without the input nodes, the others in the same order, then I_INF.
+
+    A forward sets the input nodes' values before it walks the order, so their steps change no value;
+    vmapped over genomes, each still cost a whole node update, computed and discarded. Mutation never
+    connects into an input and the sort takes the lowest row first, so the inputs lead the order today;
+    this does not rely on either.
+    """
+    keep = (seqs != I_INF) & ~jnp.isin(seqs, input_idx)
+    position = jnp.argsort(~keep, stable=True)
+    return jnp.where(jnp.arange(seqs.shape[0]) < jnp.sum(keep), seqs[position], I_INF)
+
+
 def valid_cnt(nodes_or_conns):
     return jnp.sum(~jnp.isnan(nodes_or_conns[:, 0]))
 
