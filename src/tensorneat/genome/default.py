@@ -23,7 +23,6 @@ from tensorneat.common import (
     find_useful_nodes,
     I_INF,
     attach_with_inf,
-    apply_activation,
     ACT,
     AGG,
 )
@@ -183,16 +182,23 @@ class DefaultGenome(BaseGenome):
         DefaultConn and the masked sum take two, and no check for a node without a valid input (its
         value is kept by the caller then). Its products are NaN where a source is NaN, so its
         gradient is not NaN-safe: evaluation only.
+
+        The activation is computed as a vmap over genomes turns DefaultNode's cond and switch into
+        code: every option computed, one selected (the index clamped as ``lax.switch`` clamps it,
+        -1 the identity, as in ``apply_activation``), and the output node's skip a select. So a
+        genome's outputs have the same bits whether or not its forward is batched with other
+        genomes'; a real switch, run on one genome, rounded a few vector-tail positions otherwise.
         """
         bias, res, _, act = attrs
         safe_weights = jnp.where(jnp.isnan(weights), 0.0, weights)
         total = jnp.sum(values * safe_weights, axis=0, where=valid_mask, initial=0)
         z = bias + res * total
-        return jax.lax.cond(
-            is_output_node,
-            lambda: z,
-            lambda: apply_activation(act, z, self.node_gene.activation_options),
-        )
+        options = self.node_gene.activation_options
+        index = jnp.asarray(act, dtype=jnp.int32)
+        branches = [function(z) for function in options]
+        activated = jax.lax.select_n(jnp.clip(index, 0, len(branches) - 1), *branches)
+        activated = jnp.where(index == -1, z, activated)
+        return jnp.where(is_output_node, z, activated)
 
     def _forward(self, state, transformed, inputs, differentiable):
         if self.max_in_degree is not None:

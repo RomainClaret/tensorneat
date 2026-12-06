@@ -118,3 +118,32 @@ def test_only_the_evaluating_loop_sums_in_one_step(emr_neat):
     grad_nodes, grad_conns = jax.grad(loss, argnums=(0, 1))(t_nodes, t_conns)
     weights = ~np.isnan(np.asarray(t_conns)[:, 0])
     assert np.isfinite(np.asarray(grad_conns)[weights][:, 2]).all()
+
+
+def _mapped(neat, state, transformed, x, mapping):
+    def per_genome(t):
+        return jax.vmap(lambda xx: neat.genome.forward(state, t, xx))(x)
+
+    if mapping == "vmap":
+        query = jax.vmap(per_genome)
+    elif mapping == "one":
+        query = lambda t: jax.lax.map(per_genome, t)
+    else:
+        query = lambda t: jax.lax.map(per_genome, t, batch_size=10)
+    return np.asarray(jax.jit(query)(transformed))
+
+
+@pytest.mark.parametrize("n_positions", [64, 98, 99, 300])
+def test_a_summing_genome_has_the_same_bits_however_genomes_are_batched(emr_neat, n_positions):
+    """Vmapped over 150 genomes (as EMR-HyperNEAT queries its CPPNs), mapped one genome at a time,
+    or ten at a time: the same bits. With a real switch for the activation, one genome at a time
+    rounded a few vector-tail positions otherwise (98 and 99 positions on an Apple M-series CPU)."""
+    neat = emr_neat(150)
+    state = neat.setup(State(randkey=jax.random.PRNGKey(0)))
+    saved = np.load(HERE / "trajectory_population.npz")
+    transformed = jax.vmap(neat.transform, in_axes=(None, (0, 0)))(
+        state, (jnp.asarray(saved["nodes"]), jnp.asarray(saved["conns"])))
+    x = _inputs(n_positions, nan_rows=(3,))
+    vmapped = _mapped(neat, state, transformed, x, "vmap")
+    for mapping in ("one", "ten"):
+        assert _mapped(neat, state, transformed, x, mapping).tobytes() == vmapped.tobytes(), mapping
