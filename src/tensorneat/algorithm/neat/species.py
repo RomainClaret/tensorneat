@@ -177,7 +177,11 @@ class SpeciesController(StatefulBaseClass):
             # whether better than the best fitness of the species
             li, bf = jax.lax.cond(
                 species_fitness[idx] > species_state.best_fitness[idx],
-                lambda: (generation, species_fitness[idx]),  # update
+                lambda: (
+                    # x64: the species state is float64, the generation (maybe the fitness) float32
+                    jnp.asarray(generation, dtype=species_state.last_improved.dtype),
+                    jnp.asarray(species_fitness[idx], dtype=species_state.best_fitness.dtype),
+                ),  # update
                 lambda: (
                     species_state.last_improved[idx],
                     species_state.best_fitness[idx],
@@ -222,7 +226,8 @@ class SpeciesController(StatefulBaseClass):
                     species_state.member_count[idx],
                     species_state.center_nodes[idx],
                     species_state.center_conns[idx],
-                    species_fitness[idx],
+                    # x64: -jnp.inf above is float64, the fitness may be float32
+                    jnp.asarray(species_fitness[idx], dtype=species_state.best_fitness.dtype),
                 ),  # not stagnation species
             )
 
@@ -290,7 +295,8 @@ class SpeciesController(StatefulBaseClass):
         error = self.pop_size - jnp.sum(spawn_number)
 
         # add error to the first species to control the sum of spawn_number
-        spawn_number = spawn_number.at[0].add(error)
+        # (x64: jnp.sum gives int64, the counts are int32)
+        spawn_number = spawn_number.at[0].add(error.astype(spawn_number.dtype))
 
         return spawn_number
 
@@ -339,7 +345,8 @@ class SpeciesController(StatefulBaseClass):
         error = self.pop_size - jnp.sum(spawn_number)
 
         # add error to the first species to control the sum of spawn_number
-        spawn_number = spawn_number.at[0].add(error)
+        # (x64: jnp.sum gives int64, the counts are int32)
+        spawn_number = spawn_number.at[0].add(error.astype(spawn_number.dtype))
 
         return spawn_number
 
@@ -588,13 +595,16 @@ class SpeciesController(StatefulBaseClass):
             new_created_mask, state.generation, state.species.last_improved
         )
 
-        # update members count
+        # update members count, in the dtype of the stored counts
+        # (x64: float64, where jnp.nan is float64 and the count was float32)
+        count_dtype = state.species.member_count.dtype
+
         def count_members(idx):
             return jax.lax.cond(
                 jnp.isnan(species_keys[idx]),  # if the species is not existing
-                lambda: jnp.nan,  # nan
+                lambda: jnp.asarray(jnp.nan, dtype=count_dtype),  # nan
                 lambda: jnp.sum(
-                    idx2species == species_keys[idx], dtype=jnp.float32
+                    idx2species == species_keys[idx], dtype=count_dtype
                 ),  # count members
             )
 
