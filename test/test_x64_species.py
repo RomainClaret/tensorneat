@@ -6,7 +6,7 @@ dtype, but check_stagnation, the stagnation update and count_members traced bran
 dtypes, and the first tell raised "cond branches must have equal output types"; the spawn counts'
 rounding error, an int64 sum under x64, was scattered into the int32 counts, a FutureWarning in
 jax 0.6 and an error later. x64 is a process-wide setting, so the tells run in a subprocess, with
-FutureWarning an error.
+that scatter warning an error.
 """
 import json
 import os
@@ -25,7 +25,10 @@ from tensorneat.common import State
 from tensorneat.genome import DefaultGenome
 
 assert jax.config.x64_enabled and species.jax is jax  # x64 on, the species module untouched
-warnings.simplefilter("error", FutureWarning)
+# only the scatter warning this step removes is an error, so an unrelated FutureWarning from a
+# newer jax or numpy cannot fail the test
+warnings.filterwarnings("error", message="scatter inputs have incompatible types",
+                        category=FutureWarning)
 runs = []
 for spawn, fitness_dtype in (("rank", "float32"), ("fitness", "float64")):
     neat = NEAT(genome=DefaultGenome(num_inputs=2, num_outputs=1, max_nodes=8, max_conns=16),
@@ -63,6 +66,6 @@ def test_species_tells_trace_and_run_under_x64_without_warnings():
 
     assert out["tensorneat"] == tensorneat.__file__  # the subprocess tested this tree
     for run in out["runs"]:
-        assert run["counts"] == [16.0, 16.0, 16.0], run  # every genome in one species
+        assert run["counts"] == [16.0, 16.0, 16.0], run  # the member counts sum to the population
         assert run["generation"] == 3.0, run
         assert run["dtypes"] == ["float64"] * 4, run  # the species state stays float64
